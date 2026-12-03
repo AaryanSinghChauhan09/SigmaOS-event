@@ -1,9 +1,9 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 SigmaOS Contributors
 
 //! SigmaEvent - System Event Manager
 //!
-//! SigmaEvent provides system event management for SigmaOS, inspired by udev/dbus from Linux.
+//! SigmaEvent provides system event management for SigmaOS, SigmaOS-native component
 
 extern crate alloc;
 
