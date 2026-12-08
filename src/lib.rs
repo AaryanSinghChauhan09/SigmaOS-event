@@ -1,256 +1,261 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-event: event component model.
+//! SigmaOS-event — typed publish/subscribe event bus.
 //!
-//! Real implementation: event_component_items, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! [`EventBus`] routes [`Event`]s to topic subscribers plus `*` wildcard
+//! listeners, supports unsubscribe, and keeps a bounded history ring for
+//! instrumentation/replay.
+#![forbid(unsafe_code)]
 
-/// System event management module.
-pub mod sigmaevent;
-
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EventComponentItem {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
-}
-
+/// A single published event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
+    /// Monotonic sequence number assigned by the bus.
+    pub seq: u64,
+    /// Topic/channel the event was published to.
+    pub topic: String,
+    /// Free-form payload.
+    pub payload: String,
+    /// Unix timestamp (seconds) at publish time.
     pub timestamp: u64,
 }
 
-#[derive(Debug)]
-pub enum EventComponentError {
-    EmptyEventComponentItemName,
-    DuplicateEventComponentItem(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for EventComponentError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyEventComponentItemName => {
-                write!(f, "event_component_item name must not be empty")
-            }
-            Self::DuplicateEventComponentItem(id) => {
-                write!(f, "duplicate event_component_item {:?}", id)
-            }
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
-    }
-}
-
-impl std::error::Error for EventComponentError {}
-
-pub struct EventComponent {
-    pub name: String,
-    event_component_items: BTreeMap<String, EventComponentItem>,
-    events: BTreeMap<String, Event>,
-}
-
-impl EventComponent {
-    pub fn new(name: impl Into<String>) -> Self {
+impl Event {
+    fn new(seq: u64, topic: &str, payload: &str) -> Self {
         Self {
-            name: name.into(),
-            event_component_items: BTreeMap::new(),
-            events: BTreeMap::new(),
+            seq,
+            topic: topic.to_string(),
+            payload: payload.to_string(),
+            timestamp: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+        }
+    }
+}
+
+/// Subscription handle; dropping unsubscribes.
+pub struct Subscription {
+    id: u64,
+    bus: Arc<EventBusInner>,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.bus.unsubscribe(self.id);
+    }
+}
+
+impl EventBusInner {
+    fn unsubscribe(&self, id: u64) {
+        self.subs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
+    }
+}
+
+type Handler = Arc<dyn Fn(&Event) + Send + Sync>;
+
+struct EventBusInner {
+    next_seq: AtomicU64,
+    subs: Mutex<BTreeMap<u64, (String, Handler)>>,
+    history: Mutex<VecDeque<Event>>,
+    history_cap: usize,
+    delivered: AtomicU64,
+}
+
+/// Publish/subscribe event bus.
+#[derive(Clone)]
+pub struct EventBus {
+    inner: Arc<EventBusInner>,
+}
+
+impl EventBus {
+    /// New bus with a history capacity (0 disables history).
+    pub fn new(history_cap: usize) -> Self {
+        Self {
+            inner: Arc::new(EventBusInner {
+                next_seq: AtomicU64::new(1),
+                subs: Mutex::new(BTreeMap::new()),
+                history: Mutex::new(VecDeque::with_capacity(history_cap)),
+                history_cap,
+                delivered: AtomicU64::new(0),
+            }),
         }
     }
 
-    pub fn add_event_component_item(
-        &mut self,
-        item: EventComponentItem,
-    ) -> Result<(), EventComponentError> {
-        if item.name.trim().is_empty() {
-            return Err(EventComponentError::EmptyEventComponentItemName);
+    /// Subscribe `handler` to `topic`; `"*"` receives every event.
+    /// Returns a handle that unsubscribes on drop.
+    pub fn subscribe<F>(&self, topic: &str, handler: F) -> Subscription
+    where
+        F: Fn(&Event) + Send + Sync + 'static,
+    {
+        let id = self.inner.next_seq.fetch_add(1, Ordering::Relaxed);
+        self.inner
+            .subs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, (topic.to_string(), Arc::new(handler)));
+        Subscription {
+            id,
+            bus: Arc::clone(&self.inner),
         }
-        let id = item.id.clone();
-        if self.event_component_items.contains_key(&id) {
-            return Err(EventComponentError::DuplicateEventComponentItem(id.clone()));
-        }
-        self.event_component_items.insert(id, item);
-        Ok(())
     }
 
-    pub fn event_component_item_count(&self) -> usize {
-        self.event_component_items.len()
-    }
-
-    pub fn get_event_component_item(&self, id: &str) -> Option<&EventComponentItem> {
-        self.event_component_items.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), EventComponentError> {
-        if event.subject.trim().is_empty() {
-            return Err(EventComponentError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn event_component_items(&self) -> impl Iterator<Item = &EventComponentItem> {
-        self.event_component_items.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.event_component_items.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, EventComponentError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(EventComponentError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || EventComponentError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_event_component_item(EventComponentItem {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
+    /// Publish an event to `topic`.
+    ///
+    /// Handlers run synchronously in subscription-id order; a panicking
+    /// handler is caught so one bad subscriber cannot stall the bus.
+    pub fn publish(&self, topic: &str, payload: &str) -> Event {
+        let seq = self.inner.next_seq.fetch_add(1, Ordering::Relaxed);
+        let ev = Event::new(seq, topic, payload);
+        {
+            let mut h = self.inner.history.lock().unwrap_or_else(|e| e.into_inner());
+            if self.inner.history_cap > 0 {
+                if h.len() == self.inner.history_cap {
+                    h.pop_front();
                 }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+                h.push_back(ev.clone());
             }
         }
-        Ok(store)
+        let subs = self
+            .inner
+            .subs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter(|(t, _)| t == topic || t == "*")
+            .map(|(_, h)| Arc::clone(h))
+            .collect::<Vec<_>>();
+        for h in subs {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h(&ev)));
+            if r.is_ok() {
+                self.inner.delivered.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        ev
+    }
+
+    /// Recent events, oldest first.
+    pub fn history(&self) -> Vec<Event> {
+        self.inner
+            .history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// Number of live subscriptions.
+    pub fn subscriber_count(&self) -> usize {
+        self.inner
+            .subs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
+    /// Total handler invocations that returned normally.
+    pub fn delivered_count(&self) -> u64 {
+        self.inner.delivered.load(Ordering::Relaxed)
+    }
+}
+
+impl Default for EventBus {
+    fn default() -> Self {
+        Self::new(64)
+    }
+}
+
+impl fmt::Debug for EventBus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EventBus")
+            .field("subscribers", &self.subscriber_count())
+            .field("delivered", &self.delivered_count())
+            .field("history", &self.history().len())
+            .finish()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex as StdMutex;
 
-    fn sample_event_component_item(id: &str, name: &str) -> EventComponentItem {
-        EventComponentItem {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
+    #[test]
+    fn arrange_act_assert_pub_sub() {
+        let bus = EventBus::new(8);
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let seen2 = Arc::clone(&seen);
+        let _sub = bus.subscribe("net.link", move |e| {
+            seen2.lock().unwrap().push(e.payload.clone());
+        });
+        bus.publish("net.link", "up");
+        bus.publish("net.link", "down");
+        bus.publish("other", "ignored");
+        assert_eq!(*seen.lock().unwrap(), vec!["up", "down"]);
+        assert_eq!(bus.delivered_count(), 2);
+    }
+
+    #[test]
+    fn act_wildcard_receives_all() {
+        let bus = EventBus::new(8);
+        let count = Arc::new(AtomicU64::new(0));
+        let c = Arc::clone(&count);
+        let _sub = bus.subscribe("*", move |_| {
+            c.fetch_add(1, Ordering::Relaxed);
+        });
+        bus.publish("a", "1");
+        bus.publish("b", "2");
+        assert_eq!(count.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn act_unsubscribe_stops_delivery() {
+        let bus = EventBus::new(8);
+        let count = Arc::new(AtomicU64::new(0));
+        let c = Arc::clone(&count);
+        {
+            let _sub = bus.subscribe("t", move |_| {
+                c.fetch_add(1, Ordering::Relaxed);
+            });
+            bus.publish("t", "x");
         }
+        bus.publish("t", "y");
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        assert_eq!(bus.subscriber_count(), 0);
     }
 
     #[test]
-    fn test_create() {
-        let m = EventComponent::new("EventComponent");
-        assert_eq!(m.name, "EventComponent");
-        assert_eq!(m.event_component_item_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn assert_history_bounded_and_ordered() {
+        let bus = EventBus::new(3);
+        for i in 0..5 {
+            bus.publish("t", &i.to_string());
+        }
+        let h = bus.history();
+        assert_eq!(h.len(), 3);
+        assert_eq!(h[0].payload, "2");
+        assert_eq!(h[2].payload, "4");
+        assert!(h[0].seq < h[1].seq && h[1].seq < h[2].seq);
     }
 
     #[test]
-    fn test_add_event_component_item() {
-        let mut m = EventComponent::new("EventComponent");
-        m.add_event_component_item(sample_event_component_item("a1", "Alpha"))
-            .unwrap();
-        assert_eq!(m.event_component_item_count(), 1);
-        assert!(m.get_event_component_item("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = EventComponent::new("EventComponent");
-        assert!(m
-            .add_event_component_item(sample_event_component_item("x", "   "))
-            .is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = EventComponent::new("EventComponent");
-        m.add_event_component_item(sample_event_component_item("x", "One"))
-            .unwrap();
-        assert!(m
-            .add_event_component_item(sample_event_component_item("x", "Two"))
-            .is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = EventComponent::new("EventComponent");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn assert_panicking_handler_isolated() {
+        let bus = EventBus::new(4);
+        let _bad = bus.subscribe("t", |_| panic!("boom"));
+        let ok = Arc::new(AtomicU64::new(0));
+        let ok2 = Arc::clone(&ok);
+        let _good = bus.subscribe("t", move |_| {
+            ok2.fetch_add(1, Ordering::Relaxed);
+        });
+        bus.publish("t", "x");
+        assert_eq!(ok.load(Ordering::Relaxed), 1);
     }
 }

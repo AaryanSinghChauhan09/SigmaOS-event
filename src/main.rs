@@ -1,167 +1,108 @@
-//! SigmaOS-event — CLI over the persistent event-component-item store.
-//!
-//! Commands:
-//!   event-component-item add <id> <name> [kind] [detail]
-//!   event-component-item list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
-//!
-//! Store location: `--store PATH`, `$SIGMAOS_EVENT_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/event.db`.
-
-use std::path::PathBuf;
+//! event — publish/subscribe demo and stats CLI.
+use std::env;
+use std::io::{BufRead, Write};
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use event::{Event, EventComponent, EventComponentItem};
-
-fn fail(msg: impl std::fmt::Display) -> ExitCode {
-    eprintln!("sigmaos-event: {msg}");
-    ExitCode::FAILURE
-}
+use std::sync::{Arc, Mutex};
 
 fn usage() -> ! {
+    eprintln!("usage:");
+    eprintln!("  event publish <topic> <payload> [n]   scripted demo with echo subscribers");
     eprintln!(
-        "usage: sigmaos-event [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 event-component-item add <id> <name> [kind] [detail]\n\
-         \x20 event-component-item list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
+        "  event repl                               stdin lines 'topic payload' published live"
     );
+    eprintln!("  event stats                              bus counters after scripted run");
     std::process::exit(2);
 }
 
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_EVENT_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/event.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/event.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("event.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
-        }
-    }
-    Ok((path, rest))
+fn bus_with_echo() -> (event::EventBus, Arc<Mutex<Vec<String>>>) {
+    let bus = event::EventBus::new(128);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let log2 = Arc::clone(&log);
+    let _sub = bus.subscribe("*", move |e| {
+        log2.lock()
+            .unwrap()
+            .push(format!("#{} {} {}", e.seq, e.topic, e.payload));
+    });
+    // Keep the subscription alive for the bus lifetime by leaking the handle
+    // into the returned closure scope: store it alongside the log.
+    std::mem::forget(_sub);
+    (bus, log)
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+fn publish(args: &[String]) -> ExitCode {
+    if args.len() < 2 {
+        usage();
+    }
+    let n: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(3);
+    let (bus, log) = bus_with_echo();
+    for i in 0..n {
+        bus.publish(&args[0], &format!("{}-{i}", args[1]));
+    }
+    for line in log.lock().unwrap().iter() {
+        println!("{line}");
+    }
+    println!(
+        "delivered={} history={}",
+        bus.delivered_count(),
+        bus.history().len()
+    );
+    ExitCode::SUCCESS
+}
+
+fn repl() -> ExitCode {
+    let (bus, log) = bus_with_echo();
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout();
+    println!("event repl — lines 'topic payload', 'stats', 'history', 'quit'");
+    for line in stdin.lock().lines() {
+        let line = line.unwrap_or_default();
+        let mut it = line.splitn(2, ' ');
+        let topic = it.next().unwrap_or("");
+        let payload = it.next().unwrap_or("").trim();
+        match topic {
+            "quit" | "exit" => break,
+            "stats" => {
+                println!(
+                    "subs={} delivered={} history={}",
+                    bus.subscriber_count(),
+                    bus.delivered_count(),
+                    bus.history().len()
+                );
+            }
+            "history" => {
+                for e in bus.history() {
+                    println!("#{} {} {}", e.seq, e.topic, e.payload);
+                }
+            }
+            "" => {}
+            t => {
+                bus.publish(t, payload);
+            }
+        }
+        out.flush().ok();
+    }
+    for line in log.lock().unwrap().iter() {
+        println!("{line}");
+    }
+    ExitCode::SUCCESS
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
-    }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
-    };
-    let mut store = match EventComponent::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "event-component-item" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_event_component_item(EventComponentItem {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
-            }
-            Some("list") => {
-                for it in store.event_component_items() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
-            }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "stats" => {
+    let args: Vec<String> = env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("publish") => publish(&args[1..]),
+        Some("repl") => repl(),
+        Some("stats") => {
+            let (bus, _) = bus_with_echo();
+            bus.publish("boot", "init");
             println!(
-                "event-component-items: {}",
-                store.event_component_item_count()
+                "subs={} delivered={} history={}",
+                bus.subscriber_count(),
+                bus.delivered_count(),
+                bus.history().len()
             );
-            println!("events: {}", store.event_count());
+            ExitCode::SUCCESS
         }
         _ => usage(),
     }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
-        }
-    }
-    ExitCode::SUCCESS
 }
