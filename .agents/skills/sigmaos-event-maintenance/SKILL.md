@@ -1,6 +1,6 @@
 ---
 name: sigmaos-event-maintenance
-description: Maintain SigmaOS-event (system): Event component for SigmaOS
+description: "Maintain SigmaOS-event (system): Event component for SigmaOS"
 ---
 
 # SigmaOS-event Maintenance & Parity Skill
