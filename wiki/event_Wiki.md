@@ -1,6 +1,6 @@
 # SigmaOS-event Component Wiki
 
-Event component for SigmaOS
+typed publish/subscribe event bus
 
 ## Component contract
 
