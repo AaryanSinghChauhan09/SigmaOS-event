@@ -3,7 +3,7 @@ name = "SigmaOS-event"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "Event component for SigmaOS"
+description = "typed publish/subscribe event bus"
 upstream = []
 
 [contract]
