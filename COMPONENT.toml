@@ -7,7 +7,7 @@ description = "typed publish/subscribe event bus"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-event"]
 depends_on = []
 
 [maturity]
