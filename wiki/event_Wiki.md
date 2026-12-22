@@ -4,7 +4,7 @@ typed publish/subscribe event bus
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-event`
 - **Maturity:** Implemented
 - **Language:** rust
 
