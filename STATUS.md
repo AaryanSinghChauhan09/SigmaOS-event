@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** Event component for SigmaOS
+- **Description:** typed publish/subscribe event bus
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-event` · Version `0.1.0` · Kind `common_lib` · Category `Developer Tools`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** Yes

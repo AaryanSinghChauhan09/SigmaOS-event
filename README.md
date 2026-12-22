@@ -1,6 +1,6 @@
 # SigmaOS-event
 
-- **Description:** Event component for SigmaOS
+- **Description:** typed publish/subscribe event bus
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 3 source file(s), ~744 non-empty LOC
 - **Tests:** `tests/` present
