@@ -2,7 +2,7 @@
 
 - **Description:** typed publish/subscribe event bus
 - **Language:** rust · **Maturity:** Implemented
-- **Implementation:** Rust crate — 3 source file(s), ~744 non-empty LOC
+- **Implementation:** Rust crate — 3 source file(s), ~745 non-empty LOC
 - **Tests:** `tests/` present
 - **Provides:** `sigmaos-event`
 
