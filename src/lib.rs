@@ -184,6 +184,8 @@ impl fmt::Debug for EventBus {
     }
 }
 
+pub mod sigmaevent;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,4 +261,3 @@ mod tests {
         assert_eq!(ok.load(Ordering::Relaxed), 1);
     }
 }
-pub mod sigmaevent;
