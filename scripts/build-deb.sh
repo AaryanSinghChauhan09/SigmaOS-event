@@ -89,7 +89,7 @@ Section: utils
 Priority: optional
 Depends: libc6
 Description: typed publish/subscribe event bus
- typed publish/subscribe event bus
+ SigmaOS component: typed publish/subscribe event bus
 CTL
 
 PKG_DESC="$(sed -n 's/^Description: //p' "${STAGE}/DEBIAN/control" | head -1)"
