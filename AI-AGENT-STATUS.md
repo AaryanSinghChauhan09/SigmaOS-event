@@ -8,10 +8,10 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 
 - **Component:** SigmaOS-event
 - **Description:** typed publish/subscribe event bus
-- **Implementation:** Rust — 4 source file(s), ~754 LOC + 1 shell script(s), ~78 LOC
+- **Implementation:** Rust — 4 source file(s), ~755 LOC + 1 shell script(s), ~78 LOC
 - **Language:** rust · **Maturity:** Implemented
 - **Tests:** `tests/` present · **CI workflows:** 3
-- **Last commit:** chore(cargo): add repository URL to package metadata (2026-12-24)
+- **Last commit:** docs(wiki): add _Sidebar.md navigation generated from wiki pages (2027-01-01)
 - **Working tree:** clean
 
 ## Connection status
