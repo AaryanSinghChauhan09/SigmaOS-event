@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! event — publish/subscribe demo and stats CLI.
 use std::env;
 use std::io::{BufRead, Write};
