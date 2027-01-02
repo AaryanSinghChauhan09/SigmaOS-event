@@ -1,6 +1,7 @@
 ## SigmaOS-event
 
 - [Home](Home.md)
+- [Development-Plan](Development-Plan.md) — SigmaOS-event — Development Plan
 - [event_Wiki](event_Wiki.md) — SigmaOS-event Component Wiki
 
 ## Fleet
